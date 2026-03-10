@@ -19,26 +19,33 @@ declare global {
 const app = express();
 const PORT = 3000;
 
+// Trust proxy is required for secure cookies to work behind the AI Studio proxy
+app.set("trust proxy", 1);
+
 app.use(express.json());
 app.use(
   cookieSession({
-    name: "session",
-    keys: [process.env.SESSION_SECRET || "travel-tracker-secret"],
-    maxAge: 24 * 60 * 60 * 1000, // 24 hours
+    name: "travel_tracker_session",
+    keys: [process.env.SESSION_SECRET || "travel-tracker-secret-key-default"],
+    maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
     secure: true,
     sameSite: "none",
+    httpOnly: true,
   })
 );
 
-const oauth2Client = new google.auth.OAuth2(
-  process.env.GOOGLE_CLIENT_ID,
-  process.env.GOOGLE_CLIENT_SECRET,
-  `${process.env.APP_URL}/api/auth/callback`
-);
+const getOAuth2Client = () => {
+  return new google.auth.OAuth2(
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_CLIENT_SECRET,
+    `${process.env.APP_URL?.replace(/\/$/, "")}/api/auth/callback`
+  );
+};
 
 // Google OAuth Routes
 app.get("/api/auth/google", (req, res) => {
-  const url = oauth2Client.generateAuthUrl({
+  const client = getOAuth2Client();
+  const url = client.generateAuthUrl({
     access_type: "offline",
     scope: ["https://www.googleapis.com/auth/spreadsheets"],
     prompt: "consent",
@@ -49,7 +56,8 @@ app.get("/api/auth/google", (req, res) => {
 app.get("/api/auth/callback", async (req, res) => {
   const { code } = req.query;
   try {
-    const { tokens } = await oauth2Client.getToken(code as string);
+    const client = getOAuth2Client();
+    const { tokens } = await client.getToken(code as string);
     req.session!.tokens = tokens;
     res.send(`
       <html>
@@ -73,7 +81,8 @@ app.get("/api/auth/callback", async (req, res) => {
 });
 
 app.get("/api/auth/status", (req, res) => {
-  res.json({ isAuthenticated: !!req.session?.tokens });
+  const isAuthenticated = !!(req.session && req.session.tokens);
+  res.json({ isAuthenticated });
 });
 
 app.post("/api/auth/logout", (req, res) => {
@@ -83,16 +92,29 @@ app.post("/api/auth/logout", (req, res) => {
 
 // Tracking API
 app.post("/api/track", async (req, res) => {
-  if (!req.session?.tokens) {
-    return res.status(401).json({ error: "Not authenticated" });
+  if (!req.session || !req.session.tokens) {
+    return res.status(401).json({ error: "Session expired. Please login again." });
   }
 
   const { spreadsheetId, data } = req.body;
   const { latitude, longitude, speed, altitude, timestamp } = data;
 
   try {
-    oauth2Client.setCredentials(req.session.tokens);
-    const sheets = google.sheets({ version: "v4", auth: oauth2Client });
+    const client = getOAuth2Client();
+    client.setCredentials(req.session.tokens);
+
+    // Handle token refresh automatically
+    client.on('tokens', (newTokens) => {
+      if (req.session) {
+        // Merge new tokens with existing ones and re-assign to trigger cookie update
+        const updatedTokens = { ...req.session.tokens, ...newTokens };
+        // Remove large/unnecessary fields to keep cookie size small
+        if (updatedTokens.id_token) delete updatedTokens.id_token;
+        req.session.tokens = updatedTokens;
+      }
+    });
+
+    const sheets = google.sheets({ version: "v4", auth: client });
 
     await sheets.spreadsheets.values.append({
       spreadsheetId,
@@ -106,10 +128,18 @@ app.post("/api/track", async (req, res) => {
     res.json({ success: true });
   } catch (error: any) {
     console.error("Error appending to sheet:", error);
-    if (error.code === 401) {
+    
+    // Check for specific Google Auth errors
+    const isAuthError = error.code === 401 || 
+                       error.message?.includes('invalid_grant') || 
+                       error.message?.includes('No access, refresh token or API key is set');
+
+    if (isAuthError) {
       req.session = null;
+      return res.status(401).json({ error: "Session expired. Please login again." });
     }
-    res.status(500).json({ error: "Failed to save data" });
+    
+    res.status(500).json({ error: `Failed to save data: ${error.message || 'Unknown error'}` });
   }
 });
 

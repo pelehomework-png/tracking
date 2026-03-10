@@ -37,12 +37,15 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [lastSaved, setLastSaved] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [envWarning, setEnvWarning] = useState(false);
   
   const watchId = useRef<number | null>(null);
   const wakeLock = useRef<any>(null);
 
   useEffect(() => {
     checkAuthStatus();
+    // Simple check if env vars might be missing (we can't read them directly but can infer from behavior)
+    // In a real app, we'd have an endpoint to check config status
     
     const handleMessage = (event: MessageEvent) => {
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
@@ -228,6 +231,13 @@ export default function App() {
             >
               Sign in with Google
             </button>
+            
+            <div className="pt-4 border-t border-white/5">
+              <p className="text-[10px] text-white/20 uppercase tracking-widest mb-2">Troubleshooting</p>
+              <p className="text-[11px] text-white/40 leading-relaxed">
+                If you keep seeing "Session expired", please ensure you have set <code className="text-emerald-500/60">GOOGLE_CLIENT_ID</code> and <code className="text-emerald-500/60">GOOGLE_CLIENT_SECRET</code> in the Secrets panel.
+              </p>
+            </div>
           </motion.div>
         ) : (
           <div className="space-y-8">

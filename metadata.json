@@ -1,0 +1,7 @@
+{
+  "name": "Travel Tracker",
+  "description": "Track your journey speed, altitude, and coordinates, saving them directly to Google Sheets in real-time.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}
